@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { SPEC_VECTORS_DIR } from '../paths.js';
 import { canonicalDomainError, canonicalize, sha256Hex } from '../ledger/canonical.js';
 import { computeRecordHash, countersignaturePayload, GENESIS_HASH } from '../ledger/ledger.js';
+import { contentEntries, itemBytes } from '../ledger/content.js';
 import { disclosureOf, saltedHashOf } from '../ledger/saltedHash.js';
 import { KeySigner, signEvent } from '../l2/signing.js';
 import { runCleanScenario } from '../demo/scenario.js';
@@ -11,12 +12,14 @@ import type { AuditEvent } from '../schema/event.js';
 import {
   ACCOUNTING_CASES,
   CANONICALIZATION_CASES,
+  CONTENT_CASES,
   ERROR_CASES,
   EVENT_CASES,
   HOST_KEY_ID,
   HOST_KEY_SEED_HEX,
   OTHER_HOST_KEY_ID,
   OTHER_HOST_KEY_SEED_HEX,
+  READ_SESSION_CASES,
   REPLAY_STEPS,
   SIGNED_CHAIN_EVENTS,
   TOOL_KEY_ID,
@@ -191,6 +194,11 @@ async function build(): Promise<Array<[string, unknown]>> {
     }),
   };
 
+  const resourceRead = {
+    contents: CONTENT_CASES.map(({ name, item }) => ({ name, item, bytes_hex: itemBytes(item).toString('hex'), entry: contentEntries([item])[0] })),
+    sessions: READ_SESSION_CASES,
+  };
+
   const saltedHash = saltedHashVectors();
   return [
     ['canonicalization.json', canonicalization],
@@ -203,6 +211,7 @@ async function build(): Promise<Array<[string, unknown]>> {
     ['signer-seq-replay.json', replay],
     ['verifier-cases.json', verifier],
     ['salted-hash.json', saltedHash],
+    ['resource-read.json', resourceRead],
   ];
 }
 

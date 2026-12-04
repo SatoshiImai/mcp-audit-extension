@@ -4,6 +4,30 @@ All notable changes to the Auditable MCP specification are documented here. The 
 
 This changelog is informative. Normative force (the RFC 2119 keywords) lives only in the specification; the summaries below merely describe it.
 
+## v0.5 - 2026-12-04
+
+Audits the retrieval of the resources a tool result points to. A tool may return a `resource_link` and serve its content in a later `resources/read`; under v0.4 that read fell outside every audit session, so who took which content, and whether it was the content the tool served, went unrecorded. How a result is shaped and delivered stays MCP's: this version adds no size limit, splitting rule, or constraint on `resource_link`, `structuredContent`, or `outputSchema`.
+
+### Breaking changes
+
+- **`spec_version` advances `auditable-mcp/0.4` -> `auditable-mcp/0.5`.** The version string is part of the canonical event bytes, so all golden digests change. New digests: Level-1 sealed chain `65d7d7fb...`, Level-2 signed chain `214224c7...`. A 0.4 and a 0.5 participant do not negotiate audit (§6.1); the extension identifier does not change.
+
+### Added (normative)
+
+- **Audited reads** (§6.2, §6.3, §6.4). A host audits a `resources/read` of a URI taken from an audited call's result by issuing an audit session for the read and sending, in `_meta`, both its `session_id` and **`origin`**, the `session_id` of that call. A read's session holds one retrieval. MCP `2026-07-28` supports Multi Round-Trip Requests for `resources/read`, so the §6.4 binding carries over unchanged; a host does not send the Tasks extension on an audited read.
+- **Retrieval** (§6.6). Serving the content is the audited operation. The tool sends an attempt carrying `origin` before it reads, serves only on `accept`, and seals a `success` outcome whose new **`contents`** field lists, per item served and in order, `hash` (`sha256:<hex>`), `size`, and an optional `uri_salted_hash`. An item's bytes are the WTF-8 encoding of its `text`, or of its `blob` string without decoding the base64, so every string has bytes. `mutates` is `false`.
+- **Unaudited reads of linked resources take the §6.2 postures.** A server that receives, without an audit session, a read of a URI it named in a result applies the posture it applies to an unnegotiated `tools/call`: the degraded posture records the retrieval in a session it issues itself, taking `origin` from its record of the URIs it returned; the mandatory posture refuses. A read of a resource no tool result named is out of scope.
+- **Host checks** (§7.1 step 4a, §7.7). The host rejects as `replay-detected` an attempt whose `origin` is not the one it sent, one carrying `origin` in a call's session, and a second retrieval in one read. After the read it compares what it received with the sealed `success` outcome and records any difference, or content with no sealed outcome, as the new anomaly kind **`content-mismatch`** (§7.6). A refused read that delivered nothing records nothing.
+- **Schema rules.** `contents` appears only on the `success` outcome of a retrieval, which always carries it; an `origin` equal to the event's own `session_id` is `schema-invalid`.
+- **Verifier** (§11.4). A verifier reports a session holding more than one retrieval attempt id, or more than one `origin`, as `replay-detected`. An `aborted` outcome with no sealed attempt is not counted.
+- **SEP-3004** (§9). The `contents` digests take SEP-3004's `evidence_hash` form; a host may record an audited read as a boundary record under a registered extension, which carries `content-mismatch`.
+- **Security considerations** (§10.2, §10.7, §10.12). Substituted content is a detected threat; a URI that grants access is not sealed in the clear.
+- **New vectors:** `vectors/resource-read.json` (item bytes and entries for text, blob, empty text, a surrogate pair, and a lone surrogate; read sessions driven step by step against a host, with what it records after the read), retrieval cases in `vectors/error-cases.json` and `vectors/verifier-cases.json`.
+
+### Unchanged
+
+- **A `tools/call` is audited as before.** An event without `origin` is a call's, and validates as in v0.4. `schema/earlier/0.4/` holds the 0.4 event schema so records sealed under it verify as before.
+
 ## v0.4 - 2026-10-16
 
 Adds a salted hash of the internal context. Driven by Auditable A2A, where the host that seals a tool's records belongs to another organization: an unsalted `action_context_hash` of a context drawn from few possible values is recovered by hashing each candidate, so it does not keep the context from that host.

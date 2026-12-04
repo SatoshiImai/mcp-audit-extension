@@ -75,7 +75,7 @@ export interface ExpectedIdentity {
 // Records sealed under an earlier published version are read under that version's schema and
 // signature encoding (§11.4): before 0.3 an event named its call `call_id` and encoded its signature
 // as padded standard base64. The schemas are the published bytes of those versions.
-const EARLIER_VERSIONS = ['0.1', '0.1.1', '0.2', '0.3'] as const;
+const EARLIER_VERSIONS = ['0.1', '0.1.1', '0.2', '0.3', '0.4'] as const;
 // Published versions in order; a chain's versions do not go backwards (§11.4).
 const VERSION_RANK = new Map<string, number>([...EARLIER_VERSIONS.map((v) => `auditable-mcp/${v}`), SPEC_VERSION].map((v, i) => [v, i]));
 const ajv = new Ajv2020({ strict: false, validateFormats: false });
@@ -210,6 +210,34 @@ function sharedSignerSeq(records: readonly SealedRecord[]): Array<{ key_id: stri
   return shared;
 }
 
+// The per-session retrieval checks a verifier makes from the ledger alone (§11.4). Counted over
+// attempts and the outcomes that correlate to a sealed attempt (an aborted outcome with none accounts
+// for a refusal, §7.2): a session holding more than one retrieval attempt id, or more than one
+// `origin` value, is `replay-detected`. Whether a session was a read's is not in the ledger.
+function retrievalIssues(records: readonly SealedRecord[]): VerifyIssue[] {
+  const attempts = new Set<string>();
+  const ids = new Map<string, Set<string>>();
+  const origins = new Map<string, Set<string>>();
+  for (const rec of records) {
+    const event = asEvent(rec.event);
+    const key = correlationKey(event);
+    if (event.outcome === 'attempted') attempts.add(key);
+    else if (!attempts.has(key)) continue;
+    if (typeof event.origin !== 'string') continue;
+    const session = sessionOf(event);
+    if (!ids.has(session)) ids.set(session, new Set());
+    if (!origins.has(session)) origins.set(session, new Set());
+    ids.get(session)?.add(String(event.id));
+    origins.get(session)?.add(event.origin);
+  }
+  const issues: VerifyIssue[] = [];
+  for (const session of [...ids.keys()].sort()) {
+    if ((ids.get(session)?.size ?? 0) > 1) issues.push({ seq: null, kind: 'replay-detected', detail: `session ${session}: more than one retrieval` });
+    if ((origins.get(session)?.size ?? 0) > 1) issues.push({ seq: null, kind: 'replay-detected', detail: `session ${session}: more than one origin` });
+  }
+  return issues;
+}
+
 export function verifyLedger(
   records: readonly SealedRecord[],
   anchoredDigest?: string,
@@ -336,6 +364,7 @@ export function verifyLedger(
     prevRecomputed = recomputed;
   });
 
+  issues.push(...retrievalIssues(records));
   for (const dup of sharedSignerSeq(records)) {
     issues.push({
       seq: null,

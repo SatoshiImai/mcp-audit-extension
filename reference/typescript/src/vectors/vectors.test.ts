@@ -10,6 +10,7 @@ import { unaccountedSignerSeq, verifyLedger } from '../verify/verify.js';
 import type { AuditEvent } from '../schema/event.js';
 import { AuditHost } from '../host/auditHost.js';
 import { KeyRegistry } from '../l2/keys.js';
+import { contentEntries, itemBytes, type ContentItem } from '../ledger/content.js';
 
 // Conformance fence: recompute canonical bytes and hashes from the INPUTS stored in the
 // committed golden files and assert they equal the stored outputs. If canonicalization or
@@ -151,7 +152,7 @@ describe('conformance vectors - the Level-2 replay window (§7.4)', () => {
   it('reproduces every step against one Level-2 host', () => {
     const registry = new KeyRegistry();
     for (const [keyId, { alg, jwk }] of Object.entries(vector.keys)) registry.registerJwk(keyId, jwk, alg);
-    const host = new AuditHost('replay', { spec_version: 'auditable-mcp/0.4', level: 'L2', attempt: 'request', countersign: 'none' }, registry);
+    const host = new AuditHost('replay', { spec_version: 'auditable-mcp/0.5', level: 'L2', attempt: 'request', countersign: 'none' }, registry);
     host.openSession(vector.steps[0]!.event.session_id);
     for (const step of vector.steps) {
       host.unavailable = !step.host_available;
@@ -194,6 +195,50 @@ describe('conformance vectors - verifier findings (§11.4)', () => {
       });
       expect(report.issues.map((i) => i.kind).sort()).toEqual(c.expect_kinds);
       expect(report.unchecked).toEqual([]);
+    });
+  }
+});
+
+describe('conformance vectors - retrieval of a linked resource (§6.6, §7.7)', () => {
+  const vector = load<{
+    contents: Array<{ name: string; item: ContentItem; bytes_hex: string; entry: { hash: string; size: number } }>;
+    sessions: Array<{
+      name: string;
+      origin: string | null;
+      steps: Array<{ name: string; channel: 'attempt' | 'outcome'; event: AuditEvent; expect: { status?: string; reason?: string; sealed?: boolean; anomalies: string[] } }>;
+      served: ContentItem[];
+      close_anomalies: string[];
+    }>;
+  }>('resource-read.json');
+
+  for (const c of vector.contents) {
+    it(`reproduces the bytes and entry of "${c.name}"`, () => {
+      expect(itemBytes(c.item).toString('hex')).toBe(c.bytes_hex);
+      expect(contentEntries([c.item])).toEqual([c.entry]);
+    });
+  }
+
+  for (const c of vector.sessions) {
+    it(`reproduces the read session "${c.name}"`, () => {
+      const host = new AuditHost('read');
+      const sessionId = c.steps[0]?.event.session_id ?? '0198f3a2-5c1e-7000-8000-00000000abc3';
+      host.openSession(sessionId, c.origin ?? undefined);
+      for (const step of c.steps) {
+        const anomaliesBefore = host.getAnomalies().length;
+        const recordsBefore = host.records().length;
+        if (step.channel === 'attempt') {
+          const res = host.handleAttempt(step.event);
+          expect(res.status, step.name).toBe(step.expect.status);
+          if (step.expect.reason !== undefined) expect(res, step.name).toMatchObject({ reason: step.expect.reason });
+        } else {
+          host.handleOutcome(step.event);
+          expect(host.records().length - recordsBefore, step.name).toBe(step.expect.sealed ? 1 : 0);
+        }
+        expect(host.getAnomalies().slice(anomaliesBefore).map((a) => a.kind), step.name).toEqual(step.expect.anomalies);
+      }
+      const anomaliesBefore = host.getAnomalies().length;
+      host.closeSession(sessionId, c.served);
+      expect(host.getAnomalies().slice(anomaliesBefore).map((a) => a.kind)).toEqual(c.close_anomalies);
     });
   }
 });
