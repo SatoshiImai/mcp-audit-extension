@@ -13,13 +13,14 @@ from datetime import UTC, datetime
 from typing import Protocol, TypeVar
 
 from auditable_mcp.canonical import hash_canonical
+from auditable_mcp.content import content_entries
 from auditable_mcp.ledger import compute_record_hash, countersignature_payload
 from auditable_mcp.schema import validate_attempt_response
 from auditable_mcp.transport import AttemptResponse, AuditTransport, AuditTransportError, response_members
 
 logger = logging.getLogger(__name__)
 
-SPEC_VERSION = 'auditable-mcp/0.4'
+SPEC_VERSION = 'auditable-mcp/0.5'
 _BASE_EPOCH_SECONDS = 1000
 
 T = TypeVar('T')
@@ -89,6 +90,7 @@ class AmcpSession:
         countersignature_verifier: CountersignatureVerifier | None = None,
         require_countersign: bool = False,
         attempt_retries: int = 0,
+        origin: str | None = None,
     ) -> None:
         """Bind the session to a transport, the call's audit session, id/time deps, and optional signer.
 
@@ -97,6 +99,7 @@ class AmcpSession:
         a countersignature it can verify, so `require_countersign` needs a verifier: without one the
         tool would abort every action on a host that is countersigning correctly. `attempt_retries` is
         how many times the identical attempt is sent again after `unavailable` or no answer (§7.1).
+        `origin` is the host's `origin` for a read's session (§6.3), copied into the retrieval's events.
 
         Raises:
             ValueError: `require_countersign` was set without a verifier.
@@ -110,6 +113,7 @@ class AmcpSession:
         self._countersignature_verifier = countersignature_verifier
         self._require_countersign = require_countersign
         self._attempt_retries = attempt_retries
+        self._origin = origin
 
     def _stamp(self, event: dict) -> dict:
         """Sign the event if a signer is present (L2), else return it unchanged (L1)."""
@@ -132,6 +136,64 @@ class AmcpSession:
         is the tool's choice (§4.3): ``disclose`` records cleartext params, ``commit`` records
         a hash of the exact input; either, both, or neither may be given.
         """
+        return self._run(
+            action_type,
+            target_resource,
+            perform,
+            mutates=mutates,
+            egress=egress,
+            disclose=disclose,
+            commit=commit,
+            origin=None,
+            reported=None,
+        )
+
+    def retrieve(
+        self,
+        target_resource: dict,
+        read: Callable[[], list[dict]],
+        *,
+        egress: bool = False,
+        disclose: dict | None = None,
+        action_type: str = 'resources.read',
+    ) -> list[dict]:
+        """Serve a read's content as its retrieval (§6.6).
+
+        The attempt carries `origin` and is sent before `read` runs; `read` runs only on accept and returns the
+        `resources/read` content items; the `success` outcome reports each item's digest and size.
+
+        Raises:
+            ValueError: The session has no `origin`, so it is not a read's.
+            AmcpAbortedError: The host did not accept the attempt.
+        """
+        if self._origin is None:
+            raise ValueError('a retrieval belongs to a read, whose session carries an origin (§6.3)')
+        return self._run(
+            action_type,
+            target_resource,
+            read,
+            mutates=False,
+            egress=egress,
+            disclose=disclose,
+            commit=None,
+            origin=self._origin,
+            reported=content_entries,
+        )
+
+    def _run(
+        self,
+        action_type: str,
+        target_resource: dict,
+        perform: Callable[[], T],
+        *,
+        mutates: bool,
+        egress: bool,
+        disclose: dict | None,
+        commit: object | None,
+        origin: str | None,
+        reported: Callable[[T], list[dict]] | None,
+    ) -> T:
+        """Run one operation through the audit-before-act lifecycle (§6, §7.2)."""
         base = {
             'id': self._deps.new_id(),
             'spec_version': SPEC_VERSION,
@@ -146,6 +208,8 @@ class AmcpSession:
             base['action_context'] = disclose
         if commit is not None:
             base['action_context_hash'] = hash_canonical(commit)
+        if origin is not None:
+            base['origin'] = origin
         # Signed once: a retry sends the byte-identical attempt, which keeps its signer_seq (§6, §7.1).
         attempt = self._stamp({**base, 'outcome': 'attempted'})
         response = self._ask(attempt)
@@ -189,7 +253,10 @@ class AmcpSession:
             raise
         # Outside the `try`: an action that was performed is never recorded `failed`, and a lost outcome
         # is a completeness gap the host resolves (§10.8), not the caller's error to retry.
-        self._emit_outcome({**base, 'id': attempt['id'], 'outcome': 'success'})
+        success = {**base, 'id': attempt['id'], 'outcome': 'success'}
+        if reported is not None:
+            success['contents'] = reported(result)
+        self._emit_outcome(success)
         return result
 
     def _emit_outcome(self, event: dict) -> None:
