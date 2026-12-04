@@ -10,6 +10,10 @@ import { AuditAttemptResultSchema, AuditRequestMetaSchema, AuditResultMetaSchema
 // carries the same rule as a refinement (event.ts).
 const ABORTED_REASON_RULE = [
   { if: { required: ['outcome'], properties: { outcome: { const: 'aborted' } } }, then: { required: ['reason'] } },
+  // §6.6: `contents` only on a retrieval's success outcome, and that outcome always carries it. That
+  // `origin` differs from `session_id` is a domain check no JSON Schema can state (§6.3).
+  { if: { required: ['contents'] }, then: { required: ['origin', 'outcome'], properties: { outcome: { const: 'success' } } } },
+  { if: { required: ['origin', 'outcome'], properties: { outcome: { const: 'success' } } }, then: { required: ['contents'] } },
 ];
 
 // §4 pins the Level-2 fields to appear together or not at all, a presence rule Zod does not emit

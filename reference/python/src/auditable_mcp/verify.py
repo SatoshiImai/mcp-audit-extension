@@ -193,6 +193,42 @@ class VerifyReport:
         return self.ok and not self.unchecked
 
 
+def _retrieval_issues(records: list[SealedRecord]) -> list[VerifyIssue]:
+    """The per-session retrieval checks a verifier makes from the ledger alone (§11.4).
+
+    Counted over attempts and the outcomes that correlate to a sealed attempt (an aborted outcome with none
+    accounts for a refusal, §7.2): a session holding more than one retrieval attempt id, or more than one
+    `origin` value, is `replay-detected`. Whether a session was a read's is not in the ledger.
+    """
+    attempts: set[tuple[str, str]] = set()
+    retrieval_ids: dict[str, set[str]] = {}
+    origins: dict[str, set[str]] = {}
+    for rec in records:
+        event = _as_event(rec.event)
+        origin = event.get('origin')
+        key = _correlation_key(event)
+        if event.get('outcome') == 'attempted':
+            attempts.add(key)
+        elif key not in attempts:
+            continue
+        if not isinstance(origin, str):
+            continue
+        session = _session_of(event)
+        retrieval_ids.setdefault(session, set()).add(str(event.get('id')))
+        origins.setdefault(session, set()).add(origin)
+    issues = []
+    for session in sorted(retrieval_ids):
+        if len(retrieval_ids[session]) > 1:
+            issues.append(
+                VerifyIssue(seq=None, kind='replay-detected', detail=f'session {session}: more than one retrieval')
+            )
+        if len(origins[session]) > 1:
+            issues.append(
+                VerifyIssue(seq=None, kind='replay-detected', detail=f'session {session}: more than one origin')
+            )
+    return issues
+
+
 def verify_ledger(
     records: list[SealedRecord],
     anchored_digest: str | None = None,
@@ -355,6 +391,7 @@ def verify_ledger(
             )
         prev_recomputed = recomputed
 
+    issues.extend(_retrieval_issues(records))
     for dup in _shared_signer_seq(records):
         issues.append(
             VerifyIssue(

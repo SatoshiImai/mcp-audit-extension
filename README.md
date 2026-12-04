@@ -8,6 +8,8 @@ It is an MCP extension in the sense of [SEP-2133](https://github.com/modelcontex
 
 **The record is kept apart from the wire.** The event, the ledger, and their verification do not depend on the MCP wire; each MCP protocol version has a binding of its own. Under MCP `2026-07-28` the exchange rides the `tools/call` itself through Multi Round-Trip Requests; under earlier versions it uses a server-to-client request. A change to MCP revises a binding and nothing else.
 
+**The retrieval of what a tool hands out is recorded too.** A tool may return links to resources, which the client reads later with `resources/read`. The host audits such a read like a call, naming the call whose result pointed there, and the server records serving the content with the digest of each item, so the ledger shows who took what. How a result is shaped and delivered, and how large a message may be, stay MCP's.
+
 **A tool that speaks this extension still works with hosts that do not.** Where the host has not declared it, the tool sends no audit message and serves the call exactly as a build without the extension would, recording into an audit host it provides for itself. The specification names the admissible fallbacks and forbids the one that serves a call while recording nothing.
 
 - **Read the specification:** [`spec/auditable-mcp.md`](spec/auditable-mcp.md)
@@ -45,7 +47,7 @@ To verify the cross-language byte-for-byte conformance and see the integrity enf
 
 ## Status
 
-Draft proposal - `auditable-mcp/0.4`.
+Draft proposal - `auditable-mcp/0.5`.
 
 ## Author & License
 

@@ -1,3 +1,4 @@
+import { contentEntries, type ContentItem } from '../ledger/content.js';
 import type { AuditEvent } from '../schema/event.js';
 
 // Conformance fixtures - the fixed inputs a golden vector file is derived from. Any
@@ -36,6 +37,7 @@ function pid(n: number): string {
 export const SESSION_ABC = '0198f3a2-5c1e-7000-8000-00000000abc0';
 export const SESSION_XYZ = '0198f3a2-5c1e-7000-8000-00000000abc1';
 export const SESSION_L2 = '0198f3a2-5c1e-7000-8000-00000000abc2';
+export const SESSION_READ = '0198f3a2-5c1e-7000-8000-00000000abc3';
 
 // The seeds of the keys the signed vectors are made with. Ed25519 signing is deterministic, so a
 // port that holds these seeds reproduces every signature byte-for-byte, and one that holds only
@@ -51,7 +53,7 @@ export const HOST_KEY_SEED_HEX = '02'.repeat(32);
 export const SIGNED_CHAIN_EVENTS: AuditEvent[] = [
   {
     id: pid(10),
-    spec_version: 'auditable-mcp/0.4',
+    spec_version: 'auditable-mcp/0.5',
     ts: '2026-07-15T00:00:10.000Z',
     session_id: SESSION_L2,
     action_type: 'db.write',
@@ -63,7 +65,7 @@ export const SIGNED_CHAIN_EVENTS: AuditEvent[] = [
   },
   {
     id: pid(10),
-    spec_version: 'auditable-mcp/0.4',
+    spec_version: 'auditable-mcp/0.5',
     ts: '2026-07-15T00:00:11.000Z',
     session_id: SESSION_L2,
     action_type: 'db.write',
@@ -88,7 +90,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'db-read-with-salted-hash',
     event: {
       id: pid(9),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:09.000Z',
       session_id: SESSION_ABC,
       action_type: 'db.read',
@@ -104,7 +106,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'db-read-minimal',
     event: {
       id: pid(1),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:01.000Z',
       session_id: SESSION_ABC,
       action_type: 'db.read',
@@ -118,7 +120,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'db-query-with-trace-and-context',
     event: {
       id: pid(2),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:02.000Z',
       session_id: SESSION_ABC,
       traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
@@ -135,7 +137,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'ext-l2-signed-unicode',
     event: {
       id: pid(3),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:03.000Z',
       session_id: SESSION_XYZ,
       action_type: 'ext.stripe.refund_charge',
@@ -153,7 +155,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'secret-read',
     event: {
       id: pid(4),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:04.000Z',
       session_id: SESSION_ABC,
       action_type: 'secret.read',
@@ -169,7 +171,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'aborted-outcome-host-rejected',
     event: {
       id: pid(5),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:05.000Z',
       session_id: SESSION_ABC,
       action_type: 'db.write',
@@ -185,7 +187,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'aborted-outcome-host-uncountersigned',
     event: {
       id: pid(6),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:06.000Z',
       session_id: SESSION_ABC,
       action_type: 'db.write',
@@ -201,7 +203,7 @@ export const EVENT_CASES: Array<{ name: string; event: AuditEvent }> = [
     name: 'aborted-outcome-host-signature-invalid',
     event: {
       id: pid(7),
-      spec_version: 'auditable-mcp/0.4',
+      spec_version: 'auditable-mcp/0.5',
       ts: '2026-07-15T00:00:07.000Z',
       session_id: SESSION_ABC,
       action_type: 'db.write',
@@ -226,7 +228,7 @@ export type ErrorCase =
 function attemptBase(overrides: Record<string, unknown>): Record<string, unknown> {
   return {
     id: pid(6),
-    spec_version: 'auditable-mcp/0.4',
+    spec_version: 'auditable-mcp/0.5',
     ts: '2026-07-15T00:00:06.000Z',
     session_id: SESSION_ABC,
     action_type: 'db.write',
@@ -308,6 +310,32 @@ export const ERROR_CASES: ErrorCase[] = [
     event: attemptBase({ outcome: 'success', session_id: SESSION_XYZ }),
     expect: { sealed: false, anomaly_kind: 'replay-detected' },
   },
+  {
+    name: 'contents-on-an-attempt',
+    channel: 'attempt',
+    event: attemptBase({ origin: SESSION_XYZ, contents: [] }),
+    expect: { status: 'reject', reason: 'schema-invalid' },
+  },
+  {
+    // `contents` belongs to the success outcome of a retrieval, which carries an origin (§6.6).
+    name: 'contents-without-an-origin',
+    channel: 'outcome',
+    event: attemptBase({ outcome: 'success', contents: [] }),
+    expect: { sealed: false, anomaly_kind: 'schema-invalid' },
+  },
+  {
+    name: 'retrieval-success-without-contents',
+    channel: 'outcome',
+    event: attemptBase({ outcome: 'success', origin: SESSION_XYZ }),
+    expect: { sealed: false, anomaly_kind: 'schema-invalid' },
+  },
+  {
+    // An origin names another session than the event's own (§6.3).
+    name: 'origin-equal-to-its-own-session',
+    channel: 'attempt',
+    event: attemptBase({ origin: SESSION_ABC }),
+    expect: { status: 'reject', reason: 'schema-invalid' },
+  },
 ];
 
 // The Level-2 host's replay window (§7.4) driven step by step against one host requiring Level 2,
@@ -326,7 +354,7 @@ export interface ReplayStep {
 function l2(n: number, outcome: AuditEvent['outcome'], ts: string): AuditEvent {
   return {
     id: pid(n),
-    spec_version: 'auditable-mcp/0.4',
+    spec_version: 'auditable-mcp/0.5',
     ts,
     session_id: SESSION_L2,
     action_type: 'db.write',
@@ -472,7 +500,7 @@ export interface VerifierCase {
 function l1(n: number, outcome: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: pid(n),
-    spec_version: 'auditable-mcp/0.4',
+    spec_version: 'auditable-mcp/0.5',
     ts: '2026-07-15T00:00:30.000Z',
     session_id: SESSION_ABC,
     action_type: 'db.write',
@@ -485,6 +513,26 @@ function l1(n: number, outcome: string, extra: Record<string, unknown> = {}): Re
 }
 
 const IDENTITY = { log_id: VERIFIER_LOG_ID, host_key_ids: [HOST_KEY_ID] };
+
+// A retrieval in the read session SESSION_READ, of a resource the call SESSION_ABC linked (§6.6).
+export const CALL_ORIGIN = SESSION_ABC;
+const RETRIEVAL_TARGET = { kind: 'resource', ref: 'answer-1' };
+
+function retrieval(n: number, outcome: AuditEvent['outcome'], extra: Record<string, unknown> = {}): AuditEvent {
+  return {
+    id: pid(n),
+    spec_version: 'auditable-mcp/0.5',
+    ts: '2026-07-15T00:00:40.000Z',
+    session_id: SESSION_READ,
+    origin: CALL_ORIGIN,
+    action_type: 'resources.read',
+    mutates: false,
+    egress: false,
+    target_resource: RETRIEVAL_TARGET,
+    outcome,
+    ...extra,
+  } as AuditEvent;
+}
 
 export const VERIFIER_CASES: VerifierCase[] = [
   {
@@ -561,5 +609,157 @@ export const VERIFIER_CASES: VerifierCase[] = [
     countersign: ['other-host'],
     options: { expected_identity: IDENTITY },
     expect_kinds: ['principal-mismatch', 'schema-invalid'],
+  },
+  {
+    name: 'one-retrieval-in-a-read',
+    events: [retrieval(35, 'attempted'), retrieval(35, 'success', { contents: [] })],
+    countersign: ['host', 'host'],
+    options: {},
+    expect_kinds: [],
+  },
+  {
+    // A read session holds one retrieval, counted by attempt id (§6.3, §11.4).
+    name: 'two-retrievals-in-one-read',
+    events: [retrieval(36, 'attempted'), retrieval(37, 'attempted')],
+    countersign: ['host', 'host'],
+    options: {},
+    expect_kinds: ['replay-detected'],
+  },
+  {
+    // An aborted outcome with no sealed attempt was never a retrieval (§11.4).
+    name: 'a-refusal-with-no-sealed-attempt-is-not-counted',
+    events: [retrieval(38, 'attempted'), retrieval(39, 'aborted', { reason: 'host-unavailable' })],
+    countersign: ['host', 'host'],
+    options: {},
+    expect_kinds: [],
+  },
+];
+
+// The retrieval of a linked resource (§6.3, §6.6, §7.7). `contents` pins the bytes of a content item
+// and the entry a success outcome reports for it. Each `sessions` case drives one read session on a
+// Level-1 host: the host opens it naming `origin` (null opens a call's session), the steps are answered
+// as in the replay vector, and the host is then handed `served`, the content it received, and records
+// `close_anomalies`.
+export const CONTENT_CASES: Array<{ name: string; item: ContentItem }> = [
+  { name: 'text', item: { uri: 'janus://answer/1', mimeType: 'text/plain', text: '査定標準 v1' } },
+  // A blob is hashed as the base64 string it is, not the bytes it decodes to.
+  { name: 'blob', item: { uri: 'janus://answer/1', mimeType: 'application/octet-stream', blob: 'AAECAw==' } },
+  { name: 'empty-text', item: { uri: 'janus://answer/1', text: '' } },
+  { name: 'surrogate-pair', item: { uri: 'janus://answer/1', text: 'lock 🔒' } },
+  // WTF-8 gives a lone surrogate the three bytes of its code point, so every string has bytes.
+  { name: 'lone-surrogate', item: { uri: 'janus://answer/1', text: 'a\ud800b' } },
+];
+
+export interface ReadStep {
+  name: string;
+  channel: 'attempt' | 'outcome';
+  event: AuditEvent;
+  expect: { status?: 'accept' | 'reject'; reason?: string; sealed?: boolean; anomalies: string[] };
+}
+
+export interface ReadSessionCase {
+  name: string;
+  origin: string | null;
+  steps: ReadStep[];
+  served: ContentItem[];
+  close_anomalies: string[];
+}
+
+const SERVED: ContentItem[] = [CONTENT_CASES[0]!.item, CONTENT_CASES[1]!.item];
+const SERVED_SUCCESS = retrieval(40, 'success', { contents: contentEntries(SERVED) });
+
+export const READ_SESSION_CASES: ReadSessionCase[] = [
+  {
+    name: 'content served as sealed',
+    origin: CALL_ORIGIN,
+    steps: [
+      { name: 'the retrieval attempt is accepted', channel: 'attempt', event: retrieval(40, 'attempted'), expect: { status: 'accept', anomalies: [] } },
+      { name: 'the success with the digest of each item is sealed', channel: 'outcome', event: SERVED_SUCCESS, expect: { sealed: true, anomalies: [] } },
+    ],
+    served: SERVED,
+    close_anomalies: [],
+  },
+  {
+    name: 'nothing served',
+    origin: CALL_ORIGIN,
+    steps: [
+      { name: 'the retrieval attempt is accepted', channel: 'attempt', event: retrieval(41, 'attempted'), expect: { status: 'accept', anomalies: [] } },
+      { name: 'the success with no item is sealed', channel: 'outcome', event: retrieval(41, 'success', { contents: [] }), expect: { sealed: true, anomalies: [] } },
+    ],
+    served: [],
+    close_anomalies: [],
+  },
+  {
+    // The host checks what it received against the sealed outcome (§7.7).
+    name: 'content that differs from the sealed outcome',
+    origin: CALL_ORIGIN,
+    steps: [
+      { name: 'the retrieval attempt is accepted', channel: 'attempt', event: retrieval(40, 'attempted'), expect: { status: 'accept', anomalies: [] } },
+      { name: 'the success is sealed', channel: 'outcome', event: SERVED_SUCCESS, expect: { sealed: true, anomalies: [] } },
+    ],
+    served: [{ uri: 'janus://answer/1', mimeType: 'text/plain', text: '査定標準 v2' }, SERVED[1]!],
+    close_anomalies: ['content-mismatch'],
+  },
+  {
+    name: 'items served in another order',
+    origin: CALL_ORIGIN,
+    steps: [
+      { name: 'the retrieval attempt is accepted', channel: 'attempt', event: retrieval(40, 'attempted'), expect: { status: 'accept', anomalies: [] } },
+      { name: 'the success is sealed', channel: 'outcome', event: SERVED_SUCCESS, expect: { sealed: true, anomalies: [] } },
+    ],
+    served: [SERVED[1]!, SERVED[0]!],
+    close_anomalies: ['content-mismatch'],
+  },
+  {
+    name: 'content with no sealed retrieval outcome',
+    origin: CALL_ORIGIN,
+    steps: [],
+    served: SERVED,
+    close_anomalies: ['content-mismatch'],
+  },
+  {
+    // A refused read that served nothing has nothing to check (§7.7).
+    name: 'a refused read with nothing served',
+    origin: CALL_ORIGIN,
+    steps: [
+      {
+        name: 'an attempt naming another origin is a replay',
+        channel: 'attempt',
+        event: retrieval(42, 'attempted', { origin: SESSION_XYZ }),
+        expect: { status: 'reject', reason: 'replay-detected', anomalies: ['replay-detected'] },
+      },
+    ],
+    served: [],
+    close_anomalies: [],
+  },
+  {
+    name: 'an origin in a call session',
+    origin: null,
+    steps: [
+      {
+        name: 'a call session takes no origin',
+        channel: 'attempt',
+        event: retrieval(43, 'attempted'),
+        expect: { status: 'reject', reason: 'replay-detected', anomalies: ['replay-detected'] },
+      },
+    ],
+    served: [],
+    close_anomalies: [],
+  },
+  {
+    name: 'a second retrieval in one read',
+    origin: CALL_ORIGIN,
+    steps: [
+      { name: 'the first retrieval attempt is accepted', channel: 'attempt', event: retrieval(40, 'attempted'), expect: { status: 'accept', anomalies: [] } },
+      { name: 'its success is sealed', channel: 'outcome', event: SERVED_SUCCESS, expect: { sealed: true, anomalies: [] } },
+      {
+        name: 'a second retrieval attempt is a replay',
+        channel: 'attempt',
+        event: retrieval(44, 'attempted'),
+        expect: { status: 'reject', reason: 'replay-detected', anomalies: ['replay-detected'] },
+      },
+    ],
+    served: SERVED,
+    close_anomalies: [],
   },
 ];

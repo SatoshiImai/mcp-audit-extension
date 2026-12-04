@@ -11,12 +11,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from auditable_mcp.canonical import canonicalize, sha256_hex
 from auditable_mcp.capability import AuditCapability
+from auditable_mcp.content import content_entries, item_bytes
 from auditable_mcp.host import AuditHost
 from auditable_mcp.l2.keys import KeyRegistry, RegisteredKey
 from auditable_mcp.l2.signing import b64url_decode, verify_event_signature
 from auditable_mcp.ledger import GENESIS_HASH, SealedRecord, compute_record_hash, countersignature_payload
 from auditable_mcp.paths import SPEC_VECTORS_DIR
 from auditable_mcp.verify import ExpectedIdentity, unaccounted_signer_seq, verify_ledger
+
+READ_SESSION = '0198f3a2-5c1e-7000-8000-00000000abc3'
 
 
 def _load(name: str) -> object:
@@ -161,3 +164,38 @@ def test_verifier_cases_vector() -> None:
         )
         assert sorted(issue.kind for issue in report.issues) == case['expect_kinds'], case['name']
         assert report.unchecked == [], case['name']
+
+
+def test_resource_read_contents_vector() -> None:
+    """§6.6: the bytes of each content item and the entry a success outcome reports for it."""
+    for case in _load('resource-read.json')['contents']:
+        assert item_bytes(case['item']).hex() == case['bytes_hex'], case['name']
+        assert content_entries([case['item']]) == [case['entry']], case['name']
+
+
+def test_resource_read_sessions_vector() -> None:
+    """§6.3, §7.7: each read session, step by step, then the host's check of what it received."""
+    for case in _load('resource-read.json')['sessions']:
+        host = AuditHost('read')
+        session_id = case['steps'][0]['event']['session_id'] if case['steps'] else READ_SESSION
+        host.open_session(session_id, origin=case['origin'])
+        for step in case['steps']:
+            anomalies_before = len(host.anomalies())
+            records_before = len(host.records())
+            expect = step['expect']
+            if step['channel'] == 'attempt':
+                response = host.handle_attempt(step['event'])
+                assert response.status == expect['status'], step['name']
+                if 'reason' in expect:
+                    assert response.reason == expect['reason'], step['name']
+                    # end if
+            else:
+                host.handle_outcome(step['event'])
+                assert len(host.records()) - records_before == (1 if expect['sealed'] else 0), step['name']
+                # end if
+            assert [a.kind for a in host.anomalies()[anomalies_before:]] == expect['anomalies'], step['name']
+            # end for
+        anomalies_before = len(host.anomalies())
+        host.close_session(session_id, content=case['served'])
+        assert [a.kind for a in host.anomalies()[anomalies_before:]] == case['close_anomalies'], case['name']
+        # end for

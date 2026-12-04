@@ -24,7 +24,7 @@ from auditable_mcp.paths import SPEC_SCHEMA_DIR
 
 # The published versions before this one, whose sealed records a verifier reads under their own
 # schema (§11.4).
-EARLIER_VERSIONS = ('0.1', '0.1.1', '0.2', '0.3')
+EARLIER_VERSIONS = ('0.1', '0.1.1', '0.2', '0.3', '0.4')
 
 _UNESCAPED_DOLLAR = re.compile(r'(?<!\\)\$')
 
@@ -84,7 +84,21 @@ def check_event_structure(event: object) -> str | None:
     Returns:
         None if valid, otherwise why it is not.
     """
-    return validate_event(event) or canonical_domain_error(event)
+    return validate_event(event) or canonical_domain_error(event) or origin_error(event)
+
+
+def origin_error(event: object) -> str | None:
+    """Check that an `origin` names another session than the event's own (§6.3), a check the schema cannot state.
+
+    Args:
+        event: The received value.
+
+    Returns:
+        None if the event carries no `origin` or one that differs from its `session_id`, otherwise why not.
+    """
+    if isinstance(event, dict) and 'origin' in event and event.get('origin') == event.get('session_id'):
+        return "origin: equals the event's own session_id (§6.3)"
+    return None
 
 
 def is_earlier_version(event: object) -> bool:

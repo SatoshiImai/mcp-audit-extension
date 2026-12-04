@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 from auditable_mcp.canonical import canonicalize
 from auditable_mcp.capability import DEFAULT_L1_CAPABILITY, AuditCapability, NegotiationResult, negotiate_capability
+from auditable_mcp.content import content_entries
 from auditable_mcp.l2.keys import KeyRegistry
 from auditable_mcp.l2.signing import verify_event_signature
 from auditable_mcp.ledger import Countersigner, Ledger, SealedRecord
@@ -47,13 +48,19 @@ class _KeyTracker:
 
 @dataclass
 class _Session:
-    """One audit session: one tools/call (§6.3)."""
+    """One audit session: one tools/call, or one read (§6.3)."""
 
     trackers: dict[str, _KeyTracker] = field(default_factory=dict)
     accepted: set[str] = field(default_factory=set)
     rejected: set[str] = field(default_factory=set)
     # The canonical form of the terminal outcome sealed for each id: one per operation (§7.2).
     outcomes: dict[str, str] = field(default_factory=dict)
+    # A read's origin, None for a tools/call (§6.3).
+    origin: str | None = None
+    # The id of the read's retrieval attempt once one was sealed, or rejected after its origin was read (§6.3).
+    retrieval: str | None = None
+    # The `contents` of the sealed `success` retrieval outcome, None until one is sealed (§7.7).
+    contents: list[dict] | None = None
 
 
 @dataclass
@@ -123,10 +130,11 @@ class AuditHost:
         """Return the capability object this host declares (§6.1)."""
         return self._capability
 
-    def open_session(self, session_id: str | None = None) -> str:
-        """Issue a fresh audit session for a call the host audits (§6.3).
+    def open_session(self, session_id: str | None = None, origin: str | None = None) -> str:
+        """Issue a fresh audit session for a call, or with `origin` a read, the host audits (§6.3).
 
-        A session id is never issued twice, even after its session ended.
+        A session id is never issued twice, even after its session ended. `origin` is the session of the
+        call from whose result the host took the read's URI.
 
         Raises:
             ValueError: The session id was already issued.
@@ -135,21 +143,39 @@ class AuditHost:
         if issued in self._issued:
             raise ValueError(f'session {issued} was already issued (§6.3)')
         self._issued.add(issued)
-        self._sessions[issued] = _Session()
+        self._sessions[issued] = _Session(origin=origin)
         return issued
 
-    def close_session(self, session_id: str) -> None:
-        """Close an audit session because its call ended (§6.3).
+    def close_session(self, session_id: str, content: list[dict] | None = None) -> None:
+        """Close an audit session because its call or read ended (§6.3).
 
         Every outcome of the session has been delivered by then, so an accepted attempt without a
         sealed terminal outcome was never resolved. The session accepts nothing further, and its
-        replay window is discarded (§7.4).
+        replay window is discarded (§7.4). For a read, `content` is the final result's content items,
+        checked against the sealed retrieval outcome (§7.7).
         """
         session = self._sessions.pop(session_id, None)
         if session is None:
             return
         for event_id in sorted(session.accepted - session.outcomes.keys()):
             self._flag(event_id, 'unresolved-attempt', f'call ended with attempt {event_id} unresolved')
+        if session.origin is not None:
+            self._check_content(session_id, session, content or [])
+
+    def _check_content(self, session_id: str, session: _Session, content: list[dict]) -> None:
+        """Check a read's content against its sealed `success` retrieval outcome (§7.7)."""
+        if not content and session.contents is None:
+            return
+        if session.contents is None:
+            self._flag(session_id, 'content-mismatch', 'content arrived with no sealed success retrieval outcome')
+            return
+        try:
+            received = content_entries(content)
+        except ValueError as error:
+            self._flag(session_id, 'content-mismatch', str(error))
+            return
+        if received != session.contents:
+            self._flag(session_id, 'content-mismatch', 'the content differs from the sealed retrieval outcome')
 
     def _admit(self, event: object, *, attempt: bool, arrived_on: Set[str] | None) -> tuple[dict, _Session] | str:
         """Check structure (§7.1 step 1, incl. which outcome each channel carries), then the session (step 2).
@@ -262,9 +288,18 @@ class AuditHost:
             session.rejected.add(event['id'])
             self._flag(event['id'], 'replay-detected', 'concluded: the operation already has a sealed outcome')
             return reject('replay-detected')
+        # §6.3, after step 4: an origin other than the session's, and a second retrieval attempt, are replays.
+        origin = self._origin_reason(event, session)
+        if origin is not None:
+            signed.decide()
+            session.rejected.add(event['id'])
+            self._flag(event['id'], 'replay-detected', origin)
+            return reject('replay-detected')
         # §7.1 step 5: a signer_seq already decided in this session is a replay.
         if signed.already_decided():
             session.rejected.add(event['id'])
+            if 'origin' in event:
+                session.retrieval = event['id']
             self._flag(event['id'], 'replay-detected', f'sequence: signer_seq {event["signer_seq"]} already decided')
             return reject('replay-detected')
         # Persistence failure: nothing is decided, so the identical attempt may come again (§7.1).
@@ -273,6 +308,8 @@ class AuditHost:
         record = self.ledger.append(event, self._next_host_ts(), self._countersigner)
         signed.decide()
         session.accepted.add(event['id'])
+        if 'origin' in event:
+            session.retrieval = event['id']
         # Verifiable Accept (§7.1): the host-assigned fields the tool needs to reconstruct the §8.2
         # preimage for Polluted Stop, and the countersignature triple where the host countersigns.
         response = accept(
@@ -286,6 +323,17 @@ class AuditHost:
         )
         self._sealed_attempts[event['id']] = (canonical, response)
         return response
+
+    @staticmethod
+    def _origin_reason(event: dict, session: _Session) -> str | None:
+        """Why an attempt's `origin` makes it a replay (§6.3), or None."""
+        if 'origin' not in event:
+            return None
+        if session.origin is None or event['origin'] != session.origin:
+            return 'origin: not the origin the host sent with the session'
+        if session.retrieval is not None and session.retrieval != event['id']:
+            return 'origin: a second retrieval attempt in the read'
+        return None
 
     def handle_outcome(self, event: object, arrived_on: Set[str] | None = None) -> None:
         """Seal an outcome, or drop and record it; an outcome has no response (§6, §7.2).
@@ -320,6 +368,17 @@ class AuditHost:
             return
         outcome = event['outcome']
         correlated = event['id'] in session.accepted
+        # §6.3: an outcome with a sealed attempt carries that attempt's origin; a success or failed outcome
+        # without one must still pass the attempt's origin checks. An aborted outcome without one is sealed (§7.2).
+        if correlated:
+            expected = session.origin if event['id'] == session.retrieval else None
+            wrong = event.get('origin') != expected
+        else:
+            wrong = outcome != 'aborted' and self._origin_reason(event, session) is not None
+        if wrong:
+            signed.decide()
+            self._flag(event['id'], 'replay-detected', 'origin: not that of the sealed attempt or the session')
+            return
         # §7.2: a success or failed outcome with no accepted attempt in its session is not sealed.
         if not correlated and outcome != 'aborted':
             signed.decide()
@@ -334,6 +393,8 @@ class AuditHost:
         self.ledger.append(event, self._next_host_ts(), self._countersigner)
         signed.decide()
         session.outcomes[event['id']] = canonical
+        if outcome == 'success' and 'contents' in event:
+            session.contents = event['contents']
 
 
 def _extract_id(raw: object) -> str:

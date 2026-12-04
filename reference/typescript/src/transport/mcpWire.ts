@@ -66,6 +66,8 @@ export type AuditAttemptResult = z.infer<typeof AuditAttemptResultSchema>;
 // attempts of the round before; the result side carries the events of the round.
 export const AuditRequestMetaSchema = z.strictObject({
   session_id: z.string().regex(SESSION_ID_PATTERN),
+  // For a read: the session of the call from whose result the host took the URI (§6.3).
+  origin: z.string().regex(SESSION_ID_PATTERN).optional(),
   responses: z.record(z.string().regex(UUID_PATTERN), AuditAttemptResultSchema).optional(),
 });
 export type AuditRequestMeta = z.infer<typeof AuditRequestMetaSchema>;

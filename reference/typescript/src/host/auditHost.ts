@@ -5,6 +5,7 @@ import { DEFAULT_L1_CAPABILITY, negotiateCapability } from '../schema/capability
 import { checkEventStructure } from '../schema/validate.js';
 import { Ledger, type Countersigner, type SealedRecord } from '../ledger/ledger.js';
 import { canonicalize } from '../ledger/canonical.js';
+import { contentEntries, type ContentEntry, type ContentItem } from '../ledger/content.js';
 import type { AttemptResponse, RejectReason } from '../transport/transport.js';
 import { verifyEventSignature } from '../l2/signing.js';
 import type { KeyRegistry } from '../l2/keys.js';
@@ -20,7 +21,8 @@ export type AnomalyKind =
   | 'signature-invalid'
   | 'signer-seq-gap'
   | 'orphaned-outcome'
-  | 'unresolved-attempt';
+  | 'unresolved-attempt'
+  | 'content-mismatch';
 
 export interface IntegrityAnomaly {
   id: string;
@@ -36,13 +38,19 @@ interface KeyTracker {
   received: number | undefined;
 }
 
-// One audit session: one tools/call (§6.3).
+// One audit session: one tools/call, or one read (§6.3).
 interface Session {
   trackers: Map<string, KeyTracker>;
   accepted: Set<string>;
   rejected: Set<string>;
   // The canonical form of the terminal outcome sealed for each id: one per operation (§7.2).
   outcomes: Map<string, string>;
+  // A read's origin, undefined for a tools/call (§6.3).
+  origin?: string;
+  // The id of the read's retrieval attempt once one was sealed, or rejected after its origin was read (§6.3).
+  retrieval?: string;
+  // The `contents` of the sealed `success` retrieval outcome (§7.7).
+  contents?: ContentEntry[];
 }
 
 type SignatureCheck = { ok: true; tracker?: KeyTracker; signerSeq?: number } | { ok: false; reason: RejectReason };
@@ -103,19 +111,27 @@ export class AuditHost {
     return this.anomalies;
   }
 
-  // Issue a fresh audit session for a call the host audits (§6.3): never one issued before, even
-  // for a session that has since ended.
-  openSession(sessionId: string = randomUUID()): string {
+  // Issue a fresh audit session for a call, or with `origin` a read, the host audits (§6.3): never
+  // one issued before, even for a session that has since ended. `origin` is the session of the call
+  // from whose result the host took the read's URI.
+  openSession(sessionId: string = randomUUID(), origin?: string): string {
     if (this.issued.has(sessionId)) throw new Error(`session ${sessionId} was already issued (§6.3)`);
     this.issued.add(sessionId);
-    this.sessions.set(sessionId, { trackers: new Map(), accepted: new Set(), rejected: new Set(), outcomes: new Map() });
+    this.sessions.set(sessionId, {
+      trackers: new Map(),
+      accepted: new Set(),
+      rejected: new Set(),
+      outcomes: new Map(),
+      ...(origin !== undefined ? { origin } : {}),
+    });
     return sessionId;
   }
 
-  // The call ended (§6.3): every outcome of the session has been delivered, so an accepted attempt
-  // without a sealed terminal outcome was never resolved. The session accepts nothing further, and
-  // its replay window is discarded (§7.4).
-  closeSession(sessionId: string): void {
+  // The call or read ended (§6.3): every outcome of the session has been delivered, so an accepted
+  // attempt without a sealed terminal outcome was never resolved. The session accepts nothing
+  // further, and its replay window is discarded (§7.4). For a read, `content` is the final result's
+  // content items, checked against the sealed retrieval outcome (§7.7).
+  closeSession(sessionId: string, content: readonly ContentItem[] = []): void {
     const session = this.sessions.get(sessionId);
     if (session === undefined) return;
     for (const id of session.accepted) {
@@ -124,6 +140,34 @@ export class AuditHost {
       }
     }
     this.sessions.delete(sessionId);
+    if (session.origin !== undefined) this.checkContent(sessionId, session, content);
+  }
+
+  // §7.7: a read's content against its sealed `success` retrieval outcome.
+  private checkContent(sessionId: string, session: Session, content: readonly ContentItem[]): void {
+    if (content.length === 0 && session.contents === undefined) return;
+    if (session.contents === undefined) {
+      this.flag(sessionId, 'content-mismatch', 'content arrived with no sealed success retrieval outcome');
+      return;
+    }
+    let received: ContentEntry[];
+    try {
+      received = contentEntries(content);
+    } catch (error) {
+      this.flag(sessionId, 'content-mismatch', (error as Error).message);
+      return;
+    }
+    if (canonicalize(received) !== canonicalize(session.contents)) {
+      this.flag(sessionId, 'content-mismatch', 'the content differs from the sealed retrieval outcome');
+    }
+  }
+
+  // §6.3: why an attempt's `origin` makes it a replay, or undefined.
+  private static originReason(event: AuditEvent, session: Session): string | undefined {
+    if (event.origin === undefined) return undefined;
+    if (session.origin === undefined || event.origin !== session.origin) return 'origin: not the origin the host sent with the session';
+    if (session.retrieval !== undefined && session.retrieval !== event.id) return 'origin: a second retrieval attempt in the read';
+    return undefined;
   }
 
   private flag(id: string, kind: AnomalyKind, detail: string): void {
@@ -225,9 +269,18 @@ export class AuditHost {
       this.flag(event.id, 'replay-detected', 'concluded: the operation already has a sealed outcome');
       return { status: 'reject', reason: 'replay-detected' };
     }
+    // §6.3, after step 4: an origin other than the session's, and a second retrieval attempt, are replays.
+    const originReason = AuditHost.originReason(event, session);
+    if (originReason !== undefined) {
+      AuditHost.decide(signed);
+      session.rejected.add(event.id);
+      this.flag(event.id, 'replay-detected', originReason);
+      return { status: 'reject', reason: 'replay-detected' };
+    }
     // §7.1 step 5: a signer_seq already decided in this session is a replay.
     if (AuditHost.alreadyDecided(signed)) {
       session.rejected.add(event.id);
+      if (event.origin !== undefined) session.retrieval = event.id;
       this.flag(event.id, 'replay-detected', `sequence: signer_seq ${event.signer_seq} already decided`);
       return { status: 'reject', reason: 'replay-detected' };
     }
@@ -237,6 +290,7 @@ export class AuditHost {
     const record = this.ledger.append(event, this.nextHostTs(), this.countersigner);
     AuditHost.decide(signed);
     session.accepted.add(event.id);
+    if (event.origin !== undefined) session.retrieval = event.id;
     // Verifiable Accept (§7.1): the host-assigned fields the tool needs to reconstruct the §8.2
     // preimage for Polluted Stop, and the countersignature triple where the host countersigns.
     const response: AttemptResponse = {
@@ -278,6 +332,16 @@ export class AuditHost {
       return;
     }
     const correlated = session.accepted.has(event.id);
+    // §6.3: an outcome with a sealed attempt carries that attempt's origin; a success or failed outcome
+    // without one must still pass the attempt's origin checks. An aborted outcome without one is sealed (§7.2).
+    const wrongOrigin = correlated
+      ? event.origin !== (event.id === session.retrieval ? session.origin : undefined)
+      : event.outcome !== 'aborted' && AuditHost.originReason(event, session) !== undefined;
+    if (wrongOrigin) {
+      AuditHost.decide(signed);
+      this.flag(event.id, 'replay-detected', 'origin: not that of the sealed attempt or the session');
+      return;
+    }
     // §7.2: a success or failed outcome with no accepted attempt in its session is not sealed.
     if (!correlated && event.outcome !== 'aborted') {
       AuditHost.decide(signed);
@@ -292,6 +356,7 @@ export class AuditHost {
     this.ledger.append(event, this.nextHostTs(), this.countersigner);
     AuditHost.decide(signed);
     session.outcomes.set(event.id, canonical);
+    if (event.outcome === 'success' && event.contents !== undefined) session.contents = event.contents;
   }
 
   records(): readonly SealedRecord[] {

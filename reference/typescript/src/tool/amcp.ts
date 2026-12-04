@@ -1,3 +1,4 @@
+import { contentEntries, type ContentEntry, type ContentItem } from '../ledger/content.js';
 import { SPEC_VERSION, type AuditEvent } from '../schema/event.js';
 import { hashCanonical } from '../ledger/canonical.js';
 import { computeRecordHash, countersignaturePayload } from '../ledger/ledger.js';
@@ -62,6 +63,8 @@ export class AmcpSession {
     private readonly requireCountersign = false,
     // How many times the identical attempt is sent again after `unavailable` or no answer (§7.1).
     private readonly attemptRetries = 0,
+    // The host's `origin` for a read's session (§6.3), copied into the retrieval's events.
+    private readonly origin?: string,
   ) {
     if (requireCountersign && countersignatureVerifier === undefined) {
       throw new Error('requireCountersign needs a CountersignatureVerifier (§7.2, §11.3)');
@@ -94,6 +97,33 @@ export class AmcpSession {
   // Wrap one domain operation in audit-before-act (§6). `perform` runs at most once, and only after an
   // accept that passed every check of §7.2 (§6).
   async audited<T>(spec: ActionSpec, perform: () => Promise<T>): Promise<T> {
+    return this.run(spec, perform, undefined, undefined);
+  }
+
+  // Serve a read's content as its retrieval (§6.6): the attempt carries `origin` and is sent before
+  // `read` runs; `read` runs only on accept and returns the `resources/read` content items; the
+  // `success` outcome reports each item's digest and size.
+  async retrieve(
+    target: AuditEvent['target_resource'],
+    read: () => Promise<ContentItem[]>,
+    options: { egress?: boolean; disclose?: Record<string, unknown>; action_type?: string } = {},
+  ): Promise<ContentItem[]> {
+    if (this.origin === undefined) throw new Error("a retrieval belongs to a read, whose session carries an origin (§6.3)");
+    const spec: ActionSpec = {
+      action_type: options.action_type ?? 'resources.read',
+      target_resource: target,
+      effect: { mutates: false, egress: options.egress ?? false },
+      ...(options.disclose !== undefined ? { disclose: options.disclose } : {}),
+    };
+    return this.run(spec, read, this.origin, contentEntries);
+  }
+
+  private async run<T>(
+    spec: ActionSpec,
+    perform: () => Promise<T>,
+    origin: string | undefined,
+    reported: ((result: T) => ContentEntry[]) | undefined,
+  ): Promise<T> {
     const head = {
       id: this.deps.newId(),
       spec_version: SPEC_VERSION,
@@ -107,6 +137,7 @@ export class AmcpSession {
     const context = {
       ...(spec.disclose !== undefined ? { action_context: spec.disclose } : {}),
       ...(spec.commit !== undefined ? { action_context_hash: hashCanonical(spec.commit) } : {}),
+      ...(origin !== undefined ? { origin } : {}),
     };
     // Members in the order the schema lists them.
     const event: EventOf = (outcome, reason) => ({ ...head, outcome, ...(reason !== undefined ? { reason } : {}), ...context });
@@ -153,7 +184,8 @@ export class AmcpSession {
     }
     // Outside the `try`: an action that was performed is never recorded `failed`, and a lost outcome is a
     // completeness gap the host resolves (§10.8), not the caller's error to retry.
-    await this.emitOutcome(event('success'));
+    const success = event('success');
+    await this.emitOutcome(reported !== undefined ? { ...success, contents: reported(result) } : success);
     return result;
   }
 

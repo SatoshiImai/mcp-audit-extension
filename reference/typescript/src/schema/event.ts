@@ -5,7 +5,7 @@ import { SALTED_HASH_PATTERN } from '../ledger/saltedHash.js';
 // (signer_seq/key_id/signature) are optional, so an L2 event also validates as an L1 event; an
 // unsigned L1 event is rejected by an L2 host (§7.4).
 
-export const SPEC_VERSION = 'auditable-mcp/0.4';
+export const SPEC_VERSION = 'auditable-mcp/0.5';
 
 // Tool-internal events emit only attempted/success/failed/aborted; denied/expired are
 // host tools/call-boundary outcomes.
@@ -27,6 +27,13 @@ export const targetResourceSchema = z.strictObject({
   kind: z.string().min(1), // e.g. "table" | "file" | "endpoint"
   ref: z.string().min(1), // e.g. "customers" | "/etc/hosts" | "https://api.stripe.com/..."
   scope_hint: z.string().optional(), // domain meaning, e.g. "row:consent_basis=marketing"
+});
+
+// One entry of a retrieval outcome's `contents`: the digest and size of one item served (§6.6).
+export const contentEntrySchema = z.strictObject({
+  hash: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  size: z.number().int().nonnegative(),
+  uri_salted_hash: z.string().regex(SALTED_HASH_PATTERN).optional(),
 });
 
 export const auditEventSchema = z
@@ -73,6 +80,12 @@ export const auditEventSchema = z
       .string()
       .regex(/^[A-Za-z0-9_-]+$/)
       .optional(), // base64url without padding, as JWS writes a signature (§5.1)
+
+    // --- retrieval of a linked resource (§6.6) ---
+    // The session of the call whose result named the resource, on the retrieval's attempt and outcome only.
+    origin: z.string().regex(SESSION_ID_PATTERN).optional(),
+    // The digest and size of each item served, on the retrieval's success outcome only.
+    contents: z.array(contentEntrySchema).optional(),
   })
   // Presence rules JSON Schema carries as `allOf`/`dependentRequired` (schemaTargets.ts), which Zod
   // does not emit: an aborted outcome names its abort code (§7.2), and the Level-2 fields appear
@@ -80,6 +93,15 @@ export const auditEventSchema = z
   .superRefine((event, ctx) => {
     if (event.outcome === 'aborted' && event.reason === undefined) {
       ctx.addIssue({ code: 'custom', path: ['reason'], message: 'an aborted outcome carries a Tier-1 abort code (§7.2)' });
+    }
+    if (event.contents !== undefined && (event.origin === undefined || event.outcome !== 'success')) {
+      ctx.addIssue({ code: 'custom', path: ['contents'], message: 'contents appear only on the success outcome of a retrieval (§6.6)' });
+    }
+    if (event.origin !== undefined && event.outcome === 'success' && event.contents === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['contents'], message: 'the success outcome of a retrieval carries contents (§6.6)' });
+    }
+    if (event.origin !== undefined && event.origin === event.session_id) {
+      ctx.addIssue({ code: 'custom', path: ['origin'], message: "origin names another session than the event's own (§6.3)" });
     }
     const level2 = [event.signature, event.key_id, event.signer_seq].filter((v) => v !== undefined).length;
     if (level2 !== 0 && level2 !== 3) {

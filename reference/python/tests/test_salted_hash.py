@@ -23,7 +23,9 @@ def test_salted_hash_vectors() -> None:
 
 
 def test_rfc9901_example() -> None:
-    assert salted_hash_of('WyJsa2x4RjVqTVlsR1RQVW92TU5JdkNBIiwgIlVTIl0') == 'pFndjkZ_VCzmyTa6UjlZo3dh-ko8aIKQc9DlGzhaVYo'
+    assert (
+        salted_hash_of('WyJsa2x4RjVqTVlsR1RQVW92TU5JdkNBIiwgIlVTIl0') == 'pFndjkZ_VCzmyTa6UjlZo3dh-ko8aIKQc9DlGzhaVYo'
+    )
 
 
 def test_opens_only_with_its_own_disclosure() -> None:
